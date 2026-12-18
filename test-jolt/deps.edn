@@ -1,0 +1,13 @@
+;; muschel on Jolt: a consumer profile and the test classpath.
+;;
+;; Jolt has no JVM: java.time and the SHA-256 digest come from Jolt's provider
+;; libraries. Geschichte (the Git filesystem and the git builtin) is excluded
+;; until it runs on Jolt; everything else in muschel loads without it.
+{:paths ["." "../test" "../resources"]
+ :deps {org.replikativ/muschel {:local/root ".."
+                                :exclusions [org.replikativ/geschichte]}
+        jolt-lang/time {:git/url "https://github.com/jolt-lang/time"
+                        :git/sha "8948149534722ac791ca1d5db9ff9ca941410012"}
+        jolt-lang/crypto {:git/url "https://github.com/jolt-lang/crypto"
+                          :git/sha "94b981cd0ece72d959140d105f4964065f27a4c7"}}
+ :aliases {:test {:main-opts ["-m" "jolt-runner"]}}}

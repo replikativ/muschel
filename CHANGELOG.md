@@ -5,6 +5,34 @@ All notable changes to **muschel** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- muschel runs on Jolt 0.8.35 (Clojure on Chez Scheme). `test-jolt/` holds a
+  consumer profile with Jolt's time and crypto providers and a runner for the
+  test namespaces that pass there; CI runs it.
+
+### Changed
+
+- `muschel.session.spindel` is built on Spindel 0.2: the env and job table
+  live in a world's state, `spindel-session` takes a world or a function
+  selecting one, and `-fork` forks the world (`release-session!` releases the
+  child). `spindel-session-using` and `stop-session!` are gone.
+- Geschichte 0.1.10 → 0.1.49. The old pin pulled an unpublished 2016
+  `boot-cljs-test` snapshot through Konserve 0.9.362, which a fresh machine
+  could not resolve.
+- The unused `org.babashka/sci` dependency is dropped.
+
+### Fixed
+
+- `${var/pattern/replacement}` inserts the replacement literally on every
+  host. The ClojureScript branch treated `$&` and `$1` as patterns.
+- A cycle of variables in arithmetic (`a=b b=a; $((a))`) ends at the depth
+  limit with 0. The limit was never reached, so the JVM stopped only on a
+  stack overflow and Jolt never stopped.
+- Writes to a sink shared by background jobs are atomic per write.
+
 ## [0.1.x] — 2026-05-25
 
 First public release. Patch number is git-derived (`0.1.<git-count>`)
