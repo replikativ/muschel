@@ -149,6 +149,14 @@
     (is (= "hello world\n" (stdout "echo \"$X world\"" :env e)))
     (is (= "default\n" (stdout "echo ${UNSET:-default}" :env e)))))
 
+(deftest pattern-substitution-replacement-is-literal
+  ;; bash inserts the replacement as is: `$1`, `$&` and `\` are not
+  ;; group references on any host.
+  (is (= "fii\n" (stdout "a=foo; echo ${a//o/i}")))
+  (is (= "f$1o\n" (stdout "a=foo; echo ${a/o/'$1'}")))
+  (is (= "f$&o\n" (stdout "a=foo; echo ${a/o/'$&'}")))
+  (is (= "f\\o\n" (stdout "a=foo; echo ${a/o/'\\'}"))))
+
 ;; ============================================================================
 ;; Redirections
 ;; ============================================================================

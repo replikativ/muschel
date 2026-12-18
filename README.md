@@ -76,11 +76,24 @@ JVM, ClojureScript-on-Node, and babashka in one go.
 | JVM (Clojure)     |   ✓    | `host/jvm` — `babashka.process`, `java.io`; full `DiskFS`                    |
 | Babashka (sci)    |   ✓    | Same `.cljc`; `:bb` reader-conds skip `DiskFS` (JVM-only nio); VFS works     |
 | Node.js (cljs)    |   ✓    | `host/node` — `child_process.spawnSync`                                      |
+| Jolt (Chez)       |   ✓    | Same `.cljc` and `host/jvm` on Jolt's `java.*` shims; see below              |
 | Browser (cljs)    |   ✓    | `host/browser` — virtual fs + virtual tool registry, no spawn                |
 | npm / TypeScript  |   ✓    | `dist/muschel.js` (+ `dist/muschel.d.ts`)                                    |
 
 Current counts: **JVM 447/1068**, **CLJS 417/1016**, **babashka
 415/1008** — all green, 0 failures.
+
+### Jolt
+
+muschel runs on [Jolt](https://github.com/jolt-lang/jolt) 0.8.35, a Clojure
+on Chez Scheme, without code changes: the lexer, parser, executor, builtins,
+the in-memory and disk filesystems, the process host and the sandboxed host.
+Jolt has no JVM, so `java.time` (the `date` builtin) and SHA-256 (the version
+store) come from Jolt's provider libraries; [`test-jolt/deps.edn`](test-jolt/deps.edn)
+names them and can serve as a consumer profile. `test-jolt/check.sh` runs the
+test namespaces listed in [`test-jolt/jolt_runner.clj`](test-jolt/jolt_runner.clj).
+Not yet on Jolt: the Geschichte filesystem and the `git` builtin (Geschichte
+itself is not ported yet) and the Spindel session.
 
 ## Quickstart — Clojure
 

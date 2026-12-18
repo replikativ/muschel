@@ -101,6 +101,16 @@
     (is (= 7 (eval-int "x" :env env)))
     (is (= 7 (eval-int "$x" :env env)))))
 
+(deftest var-lookup-chain
+  (let [env (-> (env/empty-env) (env/set-var "a" "b") (env/set-var "b" "5"))]
+    (is (= 5 (eval-int "a" :env env)))))
+
+(deftest var-lookup-cycle-stops
+  ;; `a=b b=a; $((a))`: the depth limit ends the cycle with 0; it must
+  ;; not depend on the host's stack overflowing (Jolt's never does).
+  (let [env (-> (env/empty-env) (env/set-var "a" "b") (env/set-var "b" "a"))]
+    (is (= 0 (eval-int "a" :env env)))))
+
 (deftest assignment
   (let [env (env/empty-env)
         env' (eval-env "x = 5" :env env)]

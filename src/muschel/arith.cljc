@@ -331,17 +331,26 @@
 
 (declare evaluate)
 
-(defn- env-get-int-rec [env nm depth]
+(def ^:private ^:dynamic *var-depth*
+  "How many variable values are being evaluated as expressions, one
+   inside the other. A variable whose value names another variable
+   (`a=b; b=5; $((a))`) is evaluated recursively; a cycle (`a=b b=a`)
+   would otherwise recurse until the host's stack overflows, and a host
+   without a fixed stack (Jolt on Chez) never overflows."
+  0)
+
+(defn- env-get-int-rec [env nm]
   (let [v (env/get-var env nm)]
     (cond
       (= "" v) 0
-      (>= depth 16) 0   ; depth limit guards against `a=a` cycles
+      (>= *var-depth* 16) 0   ; depth limit guards against `a=b b=a` cycles
       :else
       (try (parse-long-dec (str/trim v))
            (catch #?(:clj Exception :cljs js/Error) _
              ;; Try evaluating the value as an expression (handles
              ;; the `a=b; b=5; $((a))` chain bash supports).
-             (try (let [[_ result] (evaluate env (str/trim v))]
+             (try (let [[_ result] (binding [*var-depth* (inc *var-depth*)]
+                                     (evaluate env (str/trim v)))]
                     result)
                   (catch #?(:clj Throwable :cljs :default) _
                     ;; Fall back to leading-digits scan.
@@ -352,7 +361,7 @@
   "Read variable `name` as integer with bash's recursive expression
    semantics."
   [env nm]
-  (env-get-int-rec env nm 0))
+  (env-get-int-rec env nm))
 
 (defn- env-set-int [env nm v]
   (env/set-var env nm (str v)))
