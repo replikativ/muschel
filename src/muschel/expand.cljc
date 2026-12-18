@@ -475,7 +475,8 @@
   "Apply `${var/pat/repl}` / `${var//pat/repl}`. `repl` is passed
    through as a LITERAL replacement (bash semantics): regex
    metacharacters like `$` and `\\` in repl should not be treated
-   specially. Java's `Matcher#quoteReplacement` does this.
+   specially. A function replacement is literal on every host: no
+   `$1`/`\\` group syntax (JVM, Jolt) and no `$&` patterns (JS).
 
    `(?s)` makes `.*` (from `*` in the glob) match across newlines,
    matching bash's pattern-in-replacement semantics.
@@ -486,8 +487,7 @@
     (or (nil? pat) (= "" pat)) s
     :else
     (let [rx (re-pattern (str "(?s)" (glob->regex pat)))
-          repl' #?(:clj  (java.util.regex.Matcher/quoteReplacement (or repl ""))
-                   :cljs (or repl ""))]
+          repl' (constantly (or repl ""))]
       (if all?
         (str/replace s rx repl')
         (str/replace-first s rx repl')))))

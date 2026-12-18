@@ -31,8 +31,12 @@
     (when sink
       (let [^java.io.OutputStream out sink
             ^bytes bs (.getBytes ^String s "UTF-8")]
-        (.write out bs 0 (count bs))
-        (.flush out))))
+        ;; Background jobs and pipeline stages can share one sink. One
+        ;; write is atomic, as bash's one write(2) is, whatever the
+        ;; stream's own thread safety.
+        (locking out
+          (.write out bs 0 (count bs))
+          (.flush out)))))
 
   (-read-all-string [_ source]
     ;; Do NOT `with-open` close the source here. When `source` is the
