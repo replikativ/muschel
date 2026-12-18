@@ -1,81 +1,77 @@
 (ns muschel.session.spindel
-  "Spindel-backed Session impl. JVM-only — spindel's transitive deps
-   (anglican, kabel, tools.analyzer.jvm) don't load in babashka.
+  "A Session on Spindel 0.2: the env and the job table live in a world's
+   state, under `path`, so a fork of that world has its own copy (`cd` and
+   `export` in a fork stay there).
 
-   This impl gives:
-     - O(1) `fork` via spindel's COW execution contexts
-     - reactive `-on-env-change` via add-watch on the spindel atom
-     - (future) bg jobs as spindel `spawn!`-ed spins, so pure-Clojure
-       bg work forks alongside env (external Processes still aliased
-       — see memory `muschel-spindel-spins`)
+   `world-of` returns the world to use at each call. A fixed world gives a
+   standalone session; a function that selects the current fork of a larger
+   context (dvergr's chat) makes one session follow that selection.
 
-   For now the JobHandle structure is the same as the AtomSession.
-   The next step in this layer is to launch bg compounds as spins
-   when they're pure-Clojure (no external commands), gaining true
-   fork semantics for that subset."
+   Needs the `:spindel` alias; the rest of muschel does not depend on
+   Spindel."
   (:require [muschel.env :as env]
             [muschel.session :as session]
-            [org.replikativ.spindel.core :as s]))
+            [org.replikativ.spindel.core :as sp]))
 
-(deftype SpindelSession [ctx env-atom jobs-atom]
+(defn- storable-env
+  "The env without the runtime values muschel attaches on each command
+   (filesystem, interrupt hook, trace sink): world state holds values, and
+   these are rebuilt per command anyway."
+  [env]
+  (dissoc env :fs :interrupt-fn :trace))
+
+(deftype SpindelSession [world-of path listeners]
   session/Session
-  (-env [_]
-    (s/with-context ctx @env-atom))
+  (-env [_] (sp/get-in-world (world-of) (conj path :env)))
   (-swap-env! [_ f]
-    (s/with-context ctx (swap! env-atom f)))
+    (let [w (world-of)
+          old (sp/get-in-world w (conj path :env))
+          new (get-in (sp/update-in-world! w (conj path :env) #(storable-env (f %)))
+                      (conj path :env))]
+      (doseq [l (vals @listeners)] (try (l old new) (catch Throwable _ nil)))
+      new))
   (-fork [_]
-    ;; spindel's fork-context creates a COW copy of the entire context
-    ;; (including all :atoms). The same atom-id reads from the new
-    ;; context's overlay — mutations diverge.
-    (let [fork-ctx (s/fork-context ctx)]
-      (SpindelSession. fork-ctx env-atom jobs-atom)))
-  (-jobs [_]
-    (s/with-context ctx @jobs-atom))
+    ;; The child session lives in a fork of the current world; whoever
+    ;; forks owns it and releases it with `release-session!`.
+    (SpindelSession. (constantly (sp/fork! (world-of))) path (atom {})))
+  (-jobs [_] (or (sp/get-in-world (world-of) (conj path :jobs)) []))
   (-track-job! [_ job]
-    (s/with-context ctx (swap! jobs-atom conj job))
+    (sp/update-in-world! (world-of) (conj path :jobs) (fnil conj []) job)
     job)
   (-purge-exited! [_]
-    (s/with-context ctx
-      (let [before (count @jobs-atom)
-            _ (swap! jobs-atom
-                     (fn [js]
-                       (vec (remove #(some? (session/job-exit %)) js))))]
-        (- before (count @jobs-atom)))))
+    (let [w (world-of)
+          before (count (sp/get-in-world w (conj path :jobs)))
+          after (count (get-in (sp/update-in-world!
+                                w (conj path :jobs)
+                                (fn [js] (vec (remove #(some? (session/job-exit %)) js))))
+                               (conj path :jobs)))]
+      (- before after)))
   (-on-env-change [_ f]
     (let [k (gensym "muschel-listener-")]
-      (s/with-context ctx
-        (add-watch env-atom k
-                   (fn [_ _ old new]
-                     (try (f old new) (catch Throwable _ nil)))))
-      (fn []
-        (s/with-context ctx (remove-watch env-atom k))))))
+      (swap! listeners assoc k f)
+      (fn [] (swap! listeners dissoc k)))))
 
 (defn spindel-session
-  "Build a SpindelSession starting from `initial-env`. The atoms for
-   env and the job table live in a fresh spindel execution context."
-  ([] (spindel-session (env/new-env)))
-  ([initial-env]
-   (let [ctx (s/create-execution-context)
-         env-atom (s/with-context ctx (s/atom initial-env))
-         jobs-atom (s/with-context ctx (s/atom []))]
-     (->SpindelSession ctx env-atom jobs-atom))))
+  "A session whose state lives in a Spindel world under `path` (default
+   `[:muschel/session]`). `world` is a world, or a zero-argument function
+   returning the world to use at each call. The env at `path` is kept if
+   one is there, else `initial-env` (default a fresh env)."
+  ([world] (spindel-session world [:muschel/session] (env/new-env)))
+  ([world path] (spindel-session world path (env/new-env)))
+  ([world path initial-env]
+   (let [world-of (if (sp/world? world) (constantly world) world)]
+     (sp/update-in-world! (world-of) (conj path :env)
+                          #(or % (storable-env initial-env)))
+     (SpindelSession. world-of path (atom {})))))
 
-(defn spindel-session-using
-  "Build a SpindelSession on an EXISTING spindel execution context.
+(defn session-world
+  "The world `session` uses now."
+  [^SpindelSession session]
+  ((.-world_of session)))
 
-   Useful when the caller already has a ctx whose fork lineage the
-   session should join — e.g. dvergr's chat-ctx fork inherits the
-   bash session for free when the chat-ctx is forked. With
-   `spindel-session` the session sits on its own root ctx and does
-   not branch alongside other ctx-scoped state."
-  ([ctx] (spindel-session-using ctx (env/new-env)))
-  ([ctx initial-env]
-   (let [env-atom (s/with-context ctx (s/atom initial-env))
-         jobs-atom (s/with-context ctx (s/atom []))]
-     (->SpindelSession ctx env-atom jobs-atom))))
-
-(defn stop-session!
-  "Tear down the underlying spindel context, freeing background
-   threads. Call when done with a session."
-  [^SpindelSession sess]
-  (s/stop-context! (.ctx sess)))
+(defn release-session!
+  "Release the world of a session made by `session/-fork`. A session made
+   with `spindel-session` lives in its caller's world; the caller releases
+   that world."
+  [session]
+  (sp/release-world! (session-world session)))

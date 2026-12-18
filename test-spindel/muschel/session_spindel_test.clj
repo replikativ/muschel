@@ -1,18 +1,17 @@
 (ns muschel.session-spindel-test
   "Tests for the SpindelSession impl. Runs under the `:test-spindel`
-   alias only — pulls spindel from `../spindel`, which has transitive
-   deps not loadable in babashka. The default `:test` alias does NOT
-   load this file."
+   alias only; the default `:test` alias does not load Spindel."
   (:require [clojure.test :refer [deftest is testing]]
             [muschel.env :as env]
             [muschel.exec :as exec]
             [muschel.session :as session]
-            [muschel.session.spindel :as ss]))
+            [muschel.session.spindel :as ss]
+            [org.replikativ.spindel.core :as sp]))
 
 (defn- with-session [body-fn]
-  (let [s (ss/spindel-session)]
-    (try (body-fn s)
-         (finally (ss/stop-session! s)))))
+  (let [w (sp/world)]
+    (try (body-fn (ss/spindel-session w))
+         (finally (sp/release-world! w)))))
 
 (deftest snapshot-restore-via-spindel
   (with-session
@@ -35,7 +34,8 @@
         (exec/run (env/new-env) "FOO=child-only" {:session child})
         (is (= "child-only" (env/get-var (session/-env child) "FOO")))
         (is (= "shared" (env/get-var (session/-env parent) "FOO"))
-            "parent unaffected by child mutations")))))
+            "parent unaffected by child mutations")
+        (ss/release-session! child)))))
 
 (deftest bg-tracking-via-spindel
   (with-session
@@ -58,3 +58,20 @@
         (unsub)
         (exec/run (env/new-env) "FOO=v3" {:session sess})
         (is (= 2 (count @events)) "no events after unsubscribe")))))
+
+(deftest session-follows-the-selected-world
+  ;; A session built on a world-selecting function reads and writes the
+  ;; world selected at each call: a fork of that world has its own copy.
+  (let [root (sp/world)
+        selected (atom root)
+        sess (ss/spindel-session #(deref selected))]
+    (try
+      (exec/run (env/new-env) "cd /tmp" {:session sess})
+      (let [child (sp/fork! root)]
+        (reset! selected child)
+        (exec/run (env/new-env) "cd /usr" {:session sess})
+        (is (= "/usr" (:cwd (session/-env sess))))
+        (reset! selected root)
+        (is (= "/tmp" (:cwd (session/-env sess))) "the root keeps its own env")
+        (sp/release-world! child))
+      (finally (sp/release-world! root)))))
