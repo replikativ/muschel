@@ -1,4 +1,5 @@
 .cpcache/
+.jolt/
 .lsp/
 .calva/
 .clj-kondo/
