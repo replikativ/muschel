@@ -2,6 +2,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [geschichte.repo :as repo]
+            [muschel.builtins.git :as git]
             [muschel.builtins.posix :as posix]
             [muschel.core :as m]
             [muschel.fs :as fs]
@@ -231,3 +232,19 @@
       (is (= "main\n"
              (:stdout (run host "git -C /project branch --show-current"))))
       (is (= 0 (:exit (run host "git worktree remove --force /feature")))))))
+
+(deftest a-host-mount-owns-git-dispatch
+  (let [{:keys [close!] :as repository} (gfs/memory-repository! {:name "root"})
+        filesystem (gfs/make-root repository)
+        run (git/make)
+        mounted (reify git/MountedGit
+                  (-execute-git [_ {:keys [root repo-relative]} args]
+                    {:exit 0 :stdout [root (repo-relative "file") args]}))]
+    (try
+      (mount/mount! filesystem "/other" (vfs/make {}))
+      (mount/mount! filesystem "/notes" mounted)
+      (is (= 128 (:exit (run ["git" "status"] filesystem {:cwd "/other"}))))
+      (is (= ["/notes" "sub/file" ["diff"]]
+             (:stdout (run ["git" "-C" "/notes/sub" "diff"] filesystem {:cwd "/"}))))
+      (is (zero? (:exit (run ["git" "status"] filesystem {:cwd "/"}))))
+      (finally (close!)))))
