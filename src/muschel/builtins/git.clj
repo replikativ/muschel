@@ -27,17 +27,20 @@
       (and (map? candidate) (:inner candidate)) (recur (:inner candidate))
       :else nil)))
 
+(defprotocol MountedGit
+  "A host-controlled mount can interpret Git locally without exposing its
+   connection. The mount owns admission, locking and command selection."
+  (-execute-git [mount context args]
+    "Return a shell result for parsed arguments. Context contains :root and
+     :repo-relative. No parent repository or transport is passed through."))
+
 (defn- repository-context [filesystem cwd]
-  (or
-   (when-let [[root child] (mount/owning-mount filesystem cwd)]
-     (when (instance? muschel.fs.geschichte.GeschichteFS child)
-       {:root root :fs child :conn (:conn child)}))
-   ;; A fully virtual sandbox uses GeschichteFS as the MountFS base. There is
-   ;; no synthetic mount point at `/`, but it is still the repository owning
-   ;; every path not shadowed by a nested worktree mount.
-   (let [base (:base filesystem)]
-     (when (instance? muschel.fs.geschichte.GeschichteFS base)
-       {:root "/" :fs base :conn (:conn base)}))))
+  ;; A nested filesystem is a boundary even when it has no Git support.
+  (let [[root child] (or (mount/owning-mount filesystem cwd) ["/" (:base filesystem)])]
+    (cond
+      (satisfies? MountedGit child) {:root root :mount child}
+      (instance? muschel.fs.geschichte.GeschichteFS child)
+      {:root root :fs child :conn (:conn child)})))
 
 (defn- resolve-path [cwd path]
   (let [path (if (str/starts-with? path "/") path (str cwd "/" path))]
@@ -204,6 +207,12 @@
                  command-args (subvec args (min 1 (count args)))
                  context (repository-context mount-fs cwd)]
              (cond
+               (:mount context)
+               (-execute-git (:mount context)
+                             {:root (:root context)
+                              :repo-relative #(repo-relative (:root context) cwd %)}
+                             args)
+
                (= command-name "init")
                (git-init mount-fs cwd create-repository! command-args)
 
