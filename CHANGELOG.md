@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `grep` and `sed` read patterns as POSIX basic regular expressions unless
   `-E` is given. They were taken as Java or JavaScript ones, so
   `grep 'a\|b'` looked for a literal `|` and found nothing without a word.
+- `sed`, `grep`, `cat`, `head`, `tail`, `sort`, `uniq` and `cut` keep blank lines
+  at the end and carriage returns, and `sed` a missing last newline. `sed -i`
+  removed all of them from the file.
 - `${var/pattern/replacement}` inserts the replacement literally on every
   host. The ClojureScript branch treated `$&` and `$1` as patterns.
 - A cycle of variables in arithmetic (`a=b b=a; $((a))`) ends at the depth

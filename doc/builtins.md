@@ -26,7 +26,7 @@ Two registries live in `muschel.builtins.posix`:
 | ✓ read | `which` | (positional only) | Reports muschel builtin + allowlist membership. |
 | ✓ read | `sort` | -r -n -u -f | Numeric is integer-only. |
 | ✓ read | `uniq` | -c -d -u -i | Adjacent-only. |
-| ✓ read | `grep` | -E -F -i -n -v -c -l -L -H -h -r -q -w -e | Java regex engine (ERE-ish). -e for `-`-prefixed patterns. |
+| ✓ read | `grep` | -E -F -G -P -i -n -v -c -l -L -H -h -r -R -q -s -w -x -o -m -A -B -C -e, --include --exclude --exclude-dir | Basic regular expressions, extended ones with -E. -P takes those of the platform. |
 | ✓ read | `find` | -name -iname -type -maxdepth -mindepth -print -exec…\; -exec…+ -a -o -not (…) | -exec dispatches via *host*; same gates apply. |
 | ✓ read | `tr` | -d -s -c with SET1 [SET2]; `[:upper:] [:lower:] [:digit:] [:alpha:] [:alnum:] [:space:] [:blank:] [:punct:] [:xdigit:] [:cntrl:] [:print:] [:graph:]` classes; `\n \t \r \\ \a \b \f \v \0` escapes. | Reads stdin only. |
 | ✓ read | `cut` | -d D -f F / -c R / -s | Range spec: `n,m,n-m,n-,-m`. |
@@ -42,7 +42,7 @@ Two registries live in `muschel.builtins.posix`:
 | ✏ write | `chmod` | (octal mode only) | `0644`, `755`. Symbolic modes not implemented. |
 | ✏ write | `ln` | -s -f | Symbolic links only — hard links not meaningful in the sandbox. |
 | ✏ write | `tee` | -a | stdin → stdout AND each file. |
-| 📝 text | `sed` | `s/PAT/REPL/[gi]`, `/PAT/d`, `/PAT/p`, `Nd Np $d $p` -n -e -i | -i rewrites the file in place via the FS. |
+| 📝 text | `sed` | `s/PAT/REPL/[gipN]`, `/PAT/d`, `/PAT/p`, `Nd Np $d $p`, `Nq`, `!` -n -e -E -i | -i rewrites the file in place via the FS. |
 | 📝 text | `awk` | `'{print}'`, `'{print $N, $M}'`, `'/PAT/'`, `'NR==N'`, -F SEP | Field access $0/$N, NR, NF. |
 | 📝 text | `printf` | `%s %d %i %x %o %c %%` | Format string reused when args > specifiers. |
 | 📝 text | `env` | (no args) | KEY=VAL lines. |

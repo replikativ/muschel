@@ -107,6 +107,16 @@
 ;; Result builders
 ;; ============================================================================
 
+(defn- lines-in
+  "The lines of `content` as the tools count them: each ends with a newline, which
+   the last may lack. Blank lines at the end and carriage returns are kept, which
+   `str/split-lines` drops."
+  [content]
+  (if (= "" content)
+    []
+    (str/split (cond-> content (str/ends-with? content "\n") (subs 0 (dec (count content))))
+               #"\n" -1)))
+
 (defn- ok
   ([stdout]        {:stdout stdout :stderr ""     :exit 0})
   ([stdout stderr] {:stdout stdout :stderr stderr :exit 0}))
@@ -301,7 +311,7 @@
                     (when trailing-nl? (.append out "\n"))))))
             process-content
             (fn [content]
-              (let [lines     (str/split-lines content)
+              (let [lines     (lines-in content)
                     last-idx  (dec (count lines))
                     has-trailing-nl? (and (pos? (count content))
                                           (= \newline (.charAt ^String content
@@ -394,7 +404,7 @@
                    (do (vswap! stderr str "head: cannot open '" f "' for reading: No such file or directory\n")
                        (vreset! any-err? true)
                        nil)
-                   (let [head-text (->> (str/split-lines content)
+                   (let [head-text (->> (lines-in content)
                                         (take n)
                                         finish-lines)]
                      (if show-h?
@@ -434,7 +444,7 @@
                    (do (vswap! stderr str "tail: cannot open '" f "' for reading: No such file or directory\n")
                        (vreset! any-err? true)
                        nil)
-                   (let [tail-text (->> (str/split-lines content)
+                   (let [tail-text (->> (lines-in content)
                                         (take-last n)
                                         finish-lines)]
                      (if show-h?
@@ -707,7 +717,7 @@
     (if err
       (usage-err "sort" err)
       (let [[content err? stderr] (gather-input pos fs env "sort")
-            lines (str/split-lines content)
+            lines (lines-in content)
             key-fn (if (:ignore-case opts) str/lower-case identity)
             cmp (if (:numeric-sort opts)
                   (fn [a b]
@@ -739,7 +749,7 @@
     (if err
       (usage-err "uniq" err)
       (let [[content err? stderr] (gather-input pos fs env "uniq")
-            lines (str/split-lines content)
+            lines (lines-in content)
             key-fn (if (:ignore-case opts) str/lower-case identity)
             grouped (->> lines
                          (partition-by key-fn)
@@ -1017,7 +1027,7 @@
                       (let [;; In stdin mode -l/-L print "(standard input)";
                         ;; with explicit "-" file, ditto.
                             display-path (if stdin-mode? "(standard input)" path)
-                            lines (if (= "" content) [] (str/split-lines content))
+                            lines (lines-in content)
                             hits  (cond->> (keep-indexed (fn [i ln] (when (matches? ln) i)) lines)
                                     (:max-count opts) (take (:max-count opts)))
                             row   (fn [mark i text]
@@ -1636,7 +1646,7 @@
         (let [delim (:delimiter opts)
               [content err? stderr] (gather-input pos fs env "cut")
               in? (parse-range-spec (or (:fields opts) (:characters opts)))
-              lines (str/split-lines content)
+              lines (lines-in content)
               out
               (mapv
                (fn [line]
@@ -1735,7 +1745,7 @@
   (let [raw (cond
               null      (str/split stdin (re-pattern (cc/re-quote "\0")))
               delimiter (str/split stdin (re-pattern (cc/re-quote delimiter)))
-              replace   (str/split-lines stdin)
+              replace   (lines-in stdin)
               :else     (str/split stdin #"\s+"))]
     (->> raw (remove str/blank?) vec)))
 
@@ -2925,9 +2935,10 @@
             any-err? (volatile! false)
             process-text
             (fn [^String content]
-              (let [lines (str/split-lines content)
+              (let [lines (lines-in content)
                     total (count lines)
                     out (cc/sbuf)
+                    printed-last? (volatile! false)
                     ;; Per-command range state for pattern ranges
                     ;; (/a/,/b/). Keyed by cmd-idx.
                     range-state (atom {})]
@@ -2937,7 +2948,8 @@
                           line (volatile! orig)
                           deleted? (volatile! false)
                           quit? (volatile! false)
-                          print! #(do (cc/sappend! out @line) (cc/sappend! out "\n"))]
+                          print! #(do (cc/sappend! out @line) (cc/sappend! out "\n")
+                                      (when (= (inc i) total) (vreset! printed-last? true)))]
                       (doseq [[cmd-idx {:keys [addr not? op flags] :as cmd}] (map-indexed vector cmds)
                               :when (not (or @deleted? @quit?))]
                         (when (not= (boolean not?)
@@ -2951,7 +2963,10 @@
                             :q (vreset! quit? true))))
                       (when-not (or (:quiet opts) @deleted?) (print!))
                       (when-not @quit? (recur (inc i))))))
-                (cc/sbstr out)))]
+                ;; a last line without a newline stays one
+                (cond-> (cc/sbstr out)
+                  (and @printed-last? (not (str/ends-with? content "\n")))
+                  (as-> text (subs text 0 (dec (count text)))))))]
         (if (seq files)
           (let [results
                 (mapv

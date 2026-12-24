@@ -209,6 +209,29 @@
         (is (= 0 (:exit r)))
         (is (= expected (:stdout r)))))))
 
+(deftest lines-stay-what-they-were
+  (let [fs (vfs/make {"/work/blank" "a\n\n\n" "/work/crlf" "a\r\nb\r\n" "/work/open" "a\nb"} {:cwd "/work"})
+        host (mk-host {:fs fs})]
+    (doseq [[command expected]
+            [["sed s/a/b/ blank" "b\n\n\n"]
+             ["sed -n '$p' blank" "\n"]
+             ["sed s/b/c/ crlf" "a\r\nc\r\n"]
+             ["sed s/b/c/ open" "a\nc"]
+             ["sed '$d' open" "a\n"]
+             ["grep -c '' blank" "3\n"]
+             ["grep -n '^$' blank" "2:\n3:\n"]
+             ["tail -n 2 blank" "\n\n"]
+             ["head -n 5 blank" "a\n\n\n"]
+             ["sort blank" "\n\na\n"]
+             ["uniq blank" "a\n\n"]
+             ["cut -c1 blank" "a\n\n\n"]]]
+      (testing command
+        (is (= expected (:stdout (run host command))))))
+    (doseq [file ["blank" "crlf" "open"]
+            :let [before (fs/read-file fs file)]]
+      (run host (str "sed -i s/nothing/x/ " file))
+      (is (= before (fs/read-file fs file)) "sed -i changes only what it was asked to"))))
+
 (deftest sed-says-what-it-does-not-do
   (doseq [command ["sed 'y/a/b/' a.txt" "sed 's/a' a.txt" "sed 's/[/x/' a.txt"]]
     (testing command
