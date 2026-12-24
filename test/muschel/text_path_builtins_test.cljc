@@ -192,6 +192,31 @@
       (is (str/includes? (:stdout r) "AAA"))
       (is (not (str/includes? (:stdout r) "alpha"))))))
 
+(deftest sed-answers-like-gnu
+  (doseq [[command expected]
+          [["echo 'foobar a+b' | sed 's/\\(foo\\)\\(bar\\)/\\2\\1/'" "barfoo a+b\n"]
+           ["echo 'foobar a+b' | sed -E 's/(foo)(bar)/\\2-\\1/'" "bar-foo a+b\n"]
+           ["echo 'foobar a+b' | sed 's/a+b/[&]/'" "foobar [a+b]\n"]
+           ["echo 'foofoo' | sed 's/foo/x/2'" "foox\n"]
+           ["echo 'a/b;c' | sed 's/a\\/b;/x;/'" "x;c\n"]
+           ["echo 'a/b' | sed 's|a/b|c|'" "c\n"]
+           ["sed -n 's/beta/B/p' a.txt" "B\n"]
+           ["sed 2q a.txt" "alpha\nbeta\n"]
+           ["sed '2!d' a.txt" "beta\n"]
+           ["sed -n -e 1p -e 3p a.txt" "alpha\ngamma\n"]]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (= 0 (:exit r)))
+        (is (= expected (:stdout r)))))))
+
+(deftest sed-says-what-it-does-not-do
+  (doseq [command ["sed 'y/a/b/' a.txt" "sed 's/a' a.txt" "sed 's/[/x/' a.txt"]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (pos? (:exit r)))
+        (is (= "" (:stdout r)))
+        (is (str/starts-with? (:stderr r) "sed: "))))))
+
 ;; ============================================================================
 ;; awk
 ;;

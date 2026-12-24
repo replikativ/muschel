@@ -760,8 +760,67 @@
          :exit (if err? 1 0)}))))
 
 ;; ============================================================================
+;; POSIX regular expressions
+;; ============================================================================
+
+(def ^:private character-classes
+  {"alpha" "a-zA-Z" "digit" "0-9" "alnum" "a-zA-Z0-9" "upper" "A-Z" "lower" "a-z"
+   "space" "\\s" "blank" " \\t" "xdigit" "0-9A-Fa-f" "word" "\\w"
+   "punct" "!-\\/:-@\\[-`{-~"})
+
+(defn- bracket-expression
+  "The bracket expression of `pattern` that starts at `start`, for the platform,
+   and the index after it. Nil if it has no end."
+  [pattern start]
+  (let [n (count pattern)
+        at #(when (< % n) (subs pattern % (inc %)))
+        negated? (= "^" (at (inc start)))
+        begin (if negated? (+ 2 start) (inc start))]
+    (loop [i begin out (if negated? "[^" "[")]
+      (when-let [c (at i)]
+        (cond
+          (and (= "]" c) (< begin i)) [(str out "]") (inc i)]
+          (and (= "[" c) (= ":" (at (inc i))))
+          (let [end (str/index-of pattern ":]" (+ 2 i))
+                known (when end (character-classes (subs pattern (+ 2 i) end)))]
+            (if known (recur (+ 2 end) (str out known)) (recur (inc i) (str out "\\["))))
+          ;; A backslash is an ordinary character here, except that everybody
+          ;; writes \w, \s and \d and means the class.
+          (and (= "\\" c) (some-> (at (inc i)) #{"w" "s" "d" "W" "S" "D" "n" "t"})) (recur (+ 2 i) (str out c (at (inc i))))
+          (#{"\\" "[" "]" "&" "^"} c) (recur (inc i) (str out "\\" c))
+          :else (recur (inc i) (str out c)))))))
+
+(defn- platform-pattern
+  "A POSIX regular expression as the platform's. In a basic one, which is what
+   grep and sed take without -E, `\\|`, `\\+`, `\\?`, `\\(`, `\\)`, `\\{` and `\\}` are
+   operators and the plain characters stand for themselves."
+  [pattern extended?]
+  (let [n (count pattern)
+        operators #{"|" "+" "?" "(" ")" "{" "}"}]
+    (loop [i 0 out "" start? true] ; where a `*` is no operator
+      (if (= i n)
+        out
+        (let [c (subs pattern i (inc i))
+              after (when (< (inc i) n) (subs pattern (inc i) (+ 2 i)))
+              [bracket end] (when (= "[" c) (bracket-expression pattern i))]
+          (cond
+            bracket (recur (long end) (str out bracket) false)
+            (= "[" c) (throw (ex-info "Unmatched [" {:pattern pattern}))
+            (and (= "\\" c) (nil? after)) (throw (ex-info "Trailing backslash" {:pattern pattern}))
+            (and (= "\\" c) (#{"<" ">"} after)) (recur (+ 2 i) (str out "\\b") false)
+            (and (= "\\" c) (not extended?) (operators after))
+            (recur (+ 2 i) (str out after) (contains? #{"(" "|"} after))
+            (= "\\" c) (recur (+ 2 i) (str out c after) false)
+            (and (= "*" c) start? (not extended?)) (recur (inc i) (str out "\\*") false)
+            (and (not extended?) (operators c)) (recur (inc i) (str out "\\" c) false)
+            :else (recur (inc i) (str out c) (and (= "^" c) start?))))))))
+
+;; ============================================================================
 ;; grep — regex line search
 ;; ============================================================================
+
+(defn- parse-count [s] (when (re-matches #"\d+" s) (parse-long s)))
+(defn- append-value [m k v] (update m k (fnil conj []) v))
 
 (def ^:private grep-spec
   [["-E" "--extended-regexp"]
@@ -775,19 +834,39 @@
    ["-H" "--with-filename"]
    ["-h" "--no-filename"]
    ["-r" "--recursive"]
+   ["-R" "--dereference-recursive"]
    ["-q" "--quiet"]
    ["-w" "--word-regexp"]
+   ["-x" "--line-regexp"]
+   ["-o" "--only-matching"]
+   ["-s" "--no-messages"]
+   ["-G" "--basic-regexp"]
+   ["-P" "--perl-regexp"]
+   ["-a" "--text"]
+   ["-I" nil :id :skip-binary]
+   ["-m" "--max-count NUM" :parse-fn parse-count :validate [some? "must be a number"]]
+   ["-A" "--after-context NUM" :parse-fn parse-count :validate [some? "must be a number"]]
+   ["-B" "--before-context NUM" :parse-fn parse-count :validate [some? "must be a number"]]
+   ["-C" "--context NUM" :parse-fn parse-count :validate [some? "must be a number"]]
+   [nil "--include GLOB" :assoc-fn append-value :default []]
+   [nil "--exclude GLOB" :assoc-fn append-value :default []]
+   [nil "--exclude-dir GLOB" :assoc-fn append-value :default []]
+   [nil "--color WHEN"] [nil "--colour WHEN"] ; there is never any
    ["-e" "--regexp PATTERN"
     :assoc-fn (fn [m k v] (update m k (fnil conj []) v))
     :default  []]])
 
 (defn- compile-pattern
   "Build a platform regex from a single grep pattern, honouring
-   -F (literal), -i (case-insensitive), and -w (word-bound). Uses
+   -F (literal), -E (extended), -P (as the platform has it), -i
+   (case-insensitive), -w (word-bound) and -x (whole line). Uses
    `(?i)` inline flag for case-insensitivity so the same code works
    on Java regex and JS regex."
-  [pattern {:keys [fixed-strings ignore-case word-regexp]}]
-  (let [body  (if fixed-strings (cc/re-quote pattern) pattern)
+  [pattern {:keys [fixed-strings extended-regexp perl-regexp ignore-case word-regexp line-regexp]}]
+  (let [body  (cond fixed-strings (cc/re-quote pattern)
+                    perl-regexp pattern
+                    :else (platform-pattern pattern extended-regexp))
+        body  (if line-regexp (str "^(?:" body ")$") body)
         body  (if word-regexp (str "\\b(?:" body ")\\b") body)
         body  (if ignore-case  (str "(?i)" body) body)]
     (cc/re-compile body)))
@@ -810,11 +889,14 @@
     (some #(cc/re-find-any? % line) compiled-or-coll)
     (cc/re-find-any? compiled-or-coll line)))
 
+(declare glob->re)
+
 (defn- walk-files
   "Recursively yield {:path … :type :file} maps under target. Uses the
    FS handle so containment is honoured. Skips dotfiles only at the
-   user's request — grep -r matches GNU behaviour and follows in."
-  [fs target]
+   user's request — grep -r matches GNU behaviour and follows in.
+   Does not go into a directory whose name `skip?` accepts."
+  [fs target skip?]
   (let [stat (fs/stat fs target)]
     (cond
       (nil? stat) []
@@ -828,7 +910,7 @@
             (recur
              (into pending
                    (->> children
-                        (filter #(= :dir (:type %)))
+                        (filter #(and (= :dir (:type %)) (not (skip? (:name %)))))
                         (map #(str p "/" (:name %)))))
              (into acc
                    (->> children
@@ -837,12 +919,43 @@
           acc))
       :else [])))
 
+(defn- name-matcher
+  "A predicate of file names that match one of `globs`."
+  [globs]
+  (let [res (mapv glob->re globs)]
+    (fn [path] (let [n (subs path (inc (or (str/last-index-of path "/") -1)))]
+                 (boolean (some #(cc/re-full-match? % n) res))))))
+
+(defn- with-context
+  "Indices of lines to print, in order, for the matching ones `hits`: with
+   `before` and `after` lines around each. Runs are separate vectors."
+  [hits before after total]
+  (reduce (fn [runs i]
+            (let [from (max 0 (- i before)) to (min (dec total) (+ i after))
+                  end (peek (peek runs))]
+              (if (and end (<= from (inc end)))
+                (conj (pop runs) (into (peek runs) (range (inc end) (inc to))))
+                (conj runs (vec (range from (inc to)))))))
+          [] hits))
+
+(defn- all-matches [compiled line]
+  (loop [pos 0 found []]
+    (let [{:keys [start end match]}
+          (first (sort-by (juxt :start (comp - :end)) (keep #(cc/re-find-pos % line pos) compiled)))]
+      (cond (or (nil? start) (>= pos (count line))) found
+            (= start end) (recur (inc end) found)
+            :else (recur (long end) (conj found match))))))
+
 (defn grep
-  "POSIX grep, subset: -E -F -i -n -v -c -l -L -H -h -r -q -w -e.
-   With no files and stdin available in env, reads stdin. Exit 0 if
-   any match, 1 if no match, 2 on usage error."
+  "POSIX grep, subset: -E -F -G -P -i -n -v -c -l -L -H -h -r -R -q -s -w
+   -x -o -m -A -B -C -e --include --exclude --exclude-dir. Patterns are basic
+   regular expressions unless -E, -F or -P says otherwise. With no files and
+   stdin available in env, reads stdin. Exit 0 if any match, 1 if no match,
+   2 on usage error."
   [argv fs env]
-  (let [{:keys [opts pos err]} (cli-parse argv grep-spec)]
+  (let [{:keys [opts pos err]} (cli-parse (mapv #(if (#{"--color" "--colour"} %) "--color=auto" %) argv)
+                                          grep-spec {})
+        opts (cond-> opts (:dereference-recursive opts) (assoc :recursive true))]
     (cond
       err (usage-err "grep" err)
       :else
@@ -850,86 +963,113 @@
         (cond
           (empty? patterns) (usage-err "grep" "missing pattern")
           :else
-          (let [compiled (mapv #(compile-pattern % opts) patterns)
-                stdin-mode? (and (empty? files) (stdin-available? env))
-                targets (cond
-                          stdin-mode?
-                          [{:path "(standard input)" :show-name? false}]
-                          (:recursive opts)
-                          (mapcat (fn [t] (walk-files fs t)) (or (seq files) ["."]))
+          (let [compiled (try (mapv #(compile-pattern % opts) patterns)
+                              (catch #?(:clj Exception :cljs :default) e
+                                {:invalid (ex-message e)}))]
+            (if (:invalid compiled)
+              {:stdout "" :stderr (str "grep: " (:invalid compiled) "\n") :exit 2}
+              (let [included? (if (seq (:include opts)) (name-matcher (:include opts)) (constantly true))
+                    excluded? (name-matcher (:exclude opts))
+                    before (or (:before-context opts) (:context opts) 0)
+                    after (or (:after-context opts) (:context opts) 0)
+                    stdin-mode? (and (empty? files) (stdin-available? env))
+                    targets (cond
+                              stdin-mode?
+                              [{:path "(standard input)" :show-name? false}]
+                              (:recursive opts)
+                              (filter (fn [{:keys [path]}] (and (included? path) (not (excluded? path))))
+                                      (mapcat (fn [t]
+                                                (if (fs/stat fs t)
+                                                  (walk-files fs t (name-matcher (:exclude-dir opts)))
+                                                  [{:path t}]))
+                                              (or (seq files) ["."])))
+                              :else
+                              (mapv (fn [f] {:path f}) (or (seq files) ["-"])))
+                    multi?  (or (> (count targets) 1)
+                                (and (:recursive opts)
+                                     (some #(= :dir (:type (fs/stat fs %))) (or (seq files) ["."]))))
+                    show-name? (or (:with-filename opts)
+                                   (and multi? (not (:no-filename opts))
+                                        (not stdin-mode?)))
+                    stderr     (volatile! "")
+                    any-err?   (volatile! false)
+                    any-match? (volatile! false)
+                    stdout     (volatile! [])
+                    invert?    (:invert-match opts)
+                    matches?
+                    (fn [line]
+                      (let [m (any-pattern-matches? compiled line)]
+                        (if invert? (not m) (boolean m))))]
+                (doseq [{:keys [path] :as target} targets]
+                  (let [content
+                        (cond
+                          stdin-mode? (read-stdin env)
+                          (= "-" path) (read-stdin env)
                           :else
-                          (mapv (fn [f] {:path f}) (or (seq files) ["-"])))
-                multi?  (> (count targets) 1)
-                show-name? (or (:with-filename opts)
-                               (and multi? (not (:no-filename opts))
-                                    (not stdin-mode?)))
-                stderr     (volatile! "")
-                any-err?   (volatile! false)
-                any-match? (volatile! false)
-                stdout     (volatile! [])
-                invert?    (:invert-match opts)
-                matches?
-                (fn [line]
-                  (let [m (any-pattern-matches? compiled line)]
-                    (if invert? (not m) (boolean m))))]
-            (doseq [{:keys [path] :as target} targets]
-              (let [content
-                    (cond
-                      stdin-mode? (read-stdin env)
-                      (= "-" path) (read-stdin env)
-                      :else
-                      (let [c (fs/read-file fs path)]
-                        (when (nil? c)
-                          (vswap! stderr str "grep: " path ": No such file or directory\n")
-                          (vreset! any-err? true))
-                        c))]
-                (when content
-                  (let [lines (str/split-lines content)
-                        hits  (keep-indexed
-                               (fn [i ln] (when (matches? ln) {:i (inc i) :line ln}))
-                               lines)
-                        ;; In stdin mode -l/-L print "(standard input)";
+                          (let [c (fs/read-file fs path)]
+                            (when (nil? c)
+                              (when-not (:no-messages opts)
+                                (vswap! stderr str "grep: " path ": "
+                                        (if (= :dir (:type (fs/stat fs path))) "Is a directory" "No such file or directory") "\n"))
+                              (vreset! any-err? true))
+                            c))]
+                    (when (and content (not (and (:skip-binary opts) (str/includes? content "\u0000"))))
+                      (let [;; In stdin mode -l/-L print "(standard input)";
                         ;; with explicit "-" file, ditto.
-                        display-path (if stdin-mode? "(standard input)" path)]
-                    (cond
-                      (:files-with-matches opts)
-                      (when (seq hits)
-                        (vreset! any-match? true)
-                        (vswap! stdout conj display-path))
+                            display-path (if stdin-mode? "(standard input)" path)
+                            lines (if (= "" content) [] (str/split-lines content))
+                            hits  (cond->> (keep-indexed (fn [i ln] (when (matches? ln) i)) lines)
+                                    (:max-count opts) (take (:max-count opts)))
+                            row   (fn [mark i text]
+                                    (str/join mark (cond-> []
+                                                     show-name? (conj display-path)
+                                                     (:line-number opts) (conj (str (inc i)))
+                                                     true (conj text))))]
+                        (cond
+                          (:files-with-matches opts)
+                          (when (seq hits)
+                            (vreset! any-match? true)
+                            (vswap! stdout conj display-path))
 
-                      (:files-without-match opts)
-                      (when (empty? hits)
-                        (vswap! stdout conj display-path))
+                          (:files-without-match opts)
+                          (when (empty? hits)
+                            (vswap! stdout conj display-path))
 
-                      (:count opts)
-                      (let [n (count hits)]
-                        (when (pos? n) (vreset! any-match? true))
-                        (vswap! stdout conj
-                                (if show-name? (str display-path ":" n) (str n))))
+                          (:count opts)
+                          (let [n (count hits)]
+                            (when (pos? n) (vreset! any-match? true))
+                            (vswap! stdout conj
+                                    (if show-name? (str display-path ":" n) (str n))))
 
-                      :else
-                      (doseq [{:keys [i line]} hits]
-                        (vreset! any-match? true)
-                        (let [pieces (cond-> []
-                                       show-name? (conj display-path)
-                                       (:line-number opts) (conj (str i))
-                                       true (conj line))]
-                          (vswap! stdout conj (str/join ":" pieces)))))))))
-            (cond
-              (:quiet opts)
-              {:stdout "" :stderr "" :exit (if @any-match? 0 1)}
+                          (:only-matching opts)
+                          (doseq [i hits]
+                            (vreset! any-match? true)
+                            (when-not invert?
+                              (doseq [match (all-matches compiled (nth lines i))]
+                                (vswap! stdout conj (row ":" i match)))))
 
-              :else
-              {:stdout (str (str/join "\n" @stdout)
-                            (when (seq @stdout) "\n"))
-               :stderr @stderr
-               :exit (cond
-                       @any-err? 2
+                          :else
+                          (let [hit? (set hits)]
+                            (when (seq hits) (vreset! any-match? true))
+                            (doseq [run (with-context hits before after (count lines))]
+                              (when (and (pos? (+ before after)) (seq @stdout)) (vswap! stdout conj "--"))
+                              (doseq [i run]
+                                (vswap! stdout conj (row (if (hit? i) ":" "-") i (nth lines i)))))))))))
+                (cond
+                  (:quiet opts)
+                  {:stdout "" :stderr "" :exit (if @any-match? 0 1)}
+
+                  :else
+                  {:stdout (str (str/join "\n" @stdout)
+                                (when (seq @stdout) "\n"))
+                   :stderr @stderr
+                   :exit (cond
+                           @any-err? 2
                        ;; -L: success when SOME file had no matches.
-                       (:files-without-match opts)
-                       (if (seq @stdout) 0 1)
-                       @any-match? 0
-                       :else 1)})))))))
+                           (:files-without-match opts)
+                           (if (seq @stdout) 0 1)
+                           @any-match? 0
+                           :else 1)})))))))))
 
 ;; ============================================================================
 ;; find — path walker with safe -exec via builtin host
@@ -2600,41 +2740,69 @@
         [{:type :regex :pat (subs s 1 end)} (subs s (inc end))]))
     :else [nil s]))
 
+(defn- sed-section
+  "What stands in `s` before the next `sep` that is not escaped or in brackets,
+   and the rest after it. Nil if there is none."
+  [s sep brackets?]
+  (loop [i 0 out "" inside? false]
+    (when (< i (count s))
+      (let [c (subs s i (inc i)) after (when (< (inc i) (count s)) (subs s (inc i) (+ 2 i)))]
+        (cond
+          (and (= "\\" c) after)
+          (recur (+ 2 i) (str out (if (= sep after) after (str c after))) inside?)
+          (and (= sep c) (not inside?)) [out (subs s (inc i))]
+          :else (recur (inc i) (str out c)
+                       (cond (not brackets?) false
+                             (= "[" c) true
+                             (and (= "]" c) (not (str/ends-with? out "["))) false
+                             :else inside?)))))))
+
+(defn- sed-refuse [message] (throw (ex-info message {})))
+
 (defn- parse-sed-script
   "Translate a sed script string into a vector of `{:addr ... :op ...}`
-   commands. Supported ops: s (substitute), d (delete), p (print).
-   Addresses can be:
+   commands. Supported ops: s (substitute), d (delete), p (print), q (quit),
+   = is not. Addresses can be:
      N           line N
      $           last line
      /REGEX/     pattern match
      N,M / N,$ / /PAT/,/PAT/  range (inclusive)
-     (none)      always"
-  [^String script]
-  (let [scripts (str/split script #";")]
-    (mapv
-     (fn [s]
-       (let [s (str/triml s)
-             [from rest-s] (sed-parse-single-addr s)
-             ;; If a comma follows, parse the second address.
-             [addr rest-s]
-             (if (and from (str/starts-with? rest-s ","))
-               (let [[to rest-s'] (sed-parse-single-addr (subs rest-s 1))]
-                 [{:type :range :from from :to to} (str/triml rest-s')])
-               [from (str/triml rest-s)])
-             op (first rest-s)]
-         (case op
-           \s
-           (let [sep (.charAt ^String rest-s 1)
-                 ;; Split on the separator (which is char-2). e.g. `s/A/B/g`
-                 parts (str/split (subs rest-s 2) (re-pattern (cc/re-quote (str sep))) 3)]
-             {:addr addr :op :s
-              :pat   (first parts)
-              :repl  (second parts)
-              :flags (or (nth parts 2 nil) "")})
-           \d {:addr addr :op :d}
-           \p {:addr addr :op :p}
-           {:addr addr :op :unknown :raw rest-s})))
-     scripts)))
+     (none)      always
+   and a `!` after one selects the other lines."
+  [script extended?]
+  (let [address (fn [s] (update (sed-parse-single-addr s) 0
+                                #(cond-> % (= :regex (:type %)) (update :pat platform-pattern extended?))))]
+    (loop [s script cmds []]
+      (let [s (str/replace s #"^[\s;]+" "")]
+        (if (= "" s)
+          cmds
+          (let [[from rest-s] (address s)
+                rest-s (str/triml rest-s)
+                [addr rest-s]
+                (if (and from (str/starts-with? rest-s ","))
+                  (let [[to rest-s'] (address (str/triml (subs rest-s 1)))]
+                    (when-not to (sed-refuse "unexpected `,'"))
+                    [{:type :range :from from :to to} (str/triml rest-s')])
+                  [from rest-s])
+                not? (str/starts-with? rest-s "!")
+                rest-s (if not? (str/triml (subs rest-s 1)) rest-s)
+                op (first rest-s)
+                [cmd rest-s]
+                (case op
+                  \s
+                  (let [sep (when (< 1 (count rest-s)) (subs rest-s 1 2))
+                        [pat rest-s'] (when sep (sed-section (subs rest-s 2) sep true))
+                        [repl rest-s'] (when rest-s' (sed-section rest-s' sep false))
+                        _ (when-not rest-s' (sed-refuse "unterminated `s' command"))
+                        flags (re-find #"^[gipI0-9]*" rest-s')]
+                    [{:op :s :pat (platform-pattern pat extended?) :repl repl :flags (str/replace flags "I" "i")}
+                     (subs rest-s' (count flags))])
+                  (\d \p \q) [{:op (keyword (str op))} (subs rest-s 1)]
+                  nil (sed-refuse "missing command")
+                  (sed-refuse (str "unsupported command: `" op "'")))
+                rest-s (str/replace rest-s #"^[ \t]+" "")]
+            (when-not (re-find #"^([;\n]|$)" rest-s) (sed-refuse "extra characters after command"))
+            (recur rest-s (conj cmds (assoc cmd :addr addr :not? not?)))))))))
 
 (defn- sed-single-addr-match? [{:keys [type n pat]} line line-idx total]
   (case type
@@ -2680,7 +2848,24 @@
                 true)
             :else false))))))
 
-(defn- sed-do-substitute [line {:keys [pat repl flags]}]
+(defn- sed-replacement
+  "`repl` for the text `matched`: `&` is all of it, `\\1` to `\\9` its groups."
+  [repl body matched]
+  (if-not (re-find #"[&\\]" repl)
+    repl
+    (let [found (delay (re-find (re-pattern body) matched))]
+      (str/replace repl #"\\(.)|&"
+                   (fn [[all escaped]]
+                     (cond (= "&" all) matched
+                           (re-matches #"\d" escaped) (or (when (vector? @found) (get @found (parse-long escaped)))
+                                                          (if (= "0" escaped) matched ""))
+                           (= "n" escaped) "\n"
+                           (= "t" escaped) "\t"
+                           :else escaped))))))
+
+(defn- sed-do-substitute
+  "The line after the command, or nil if nothing in it matches."
+  [line {:keys [pat repl flags]}]
   (let [flags (or flags "")
         case-insensitive? (str/includes? flags "i")
         global?           (str/includes? flags "g")
@@ -2689,45 +2874,52 @@
                      #?(:clj (parse-long m) :cljs (js/parseInt m 10)))
         ;; Case-insensitivity via `(?i)` inline flag (cross-platform).
         body (if case-insensitive? (str "(?i)" pat) pat)
-        re   (cc/re-compile body)]
+        re   (cc/re-compile body)
+        replacement (partial sed-replacement repl body)]
     (cond
+      (not (cc/re-find-any? re line)) nil
+
       nth-target
       ;; Nth-only substitution: walk matches, replace the nth.
       (let [[out _] (cc/re-replace re line
                                    (let [cnt (volatile! 0)]
                                      (fn [matched]
                                        (let [n (vswap! cnt inc)]
-                                         (if (= n nth-target) repl matched))))
+                                         (if (= n nth-target) (replacement matched) matched))))
                                    true)]
         out)
 
-      global?  (first (cc/re-replace re line (fn [_] repl) true))
-      :else    (first (cc/re-replace re line (fn [_] repl) false)))))
+      global?  (first (cc/re-replace re line replacement true))
+      :else    (first (cc/re-replace re line replacement false)))))
 
 (defn sed
   "POSIX sed, subset:
      s/PAT/REPL/[gi]            substitute
      /PAT/d   N d   $ d         delete line
      /PAT/p   N p   $ p         print line (with -n: only matches)
-   Flags: -n quiet, -e SCRIPT (repeatable), -i (in-place)."
+     N q                        stop after line N
+   Flags: -n quiet, -e SCRIPT (repeatable), -E (extended regular
+   expressions), -i (in-place)."
   [argv fs env]
   (let [{:keys [opts pos err]}
         (cli-parse argv [["-n" "--quiet"]
+                         ["-E" "--regexp-extended"]
+                         ["-r" nil :id :regexp-extended]
                          ["-e" "--expression SCRIPT"
                           :assoc-fn (fn [m k v] (update m k (fnil conj []) v))
                           :default  []]
-                         ["-i" "--in-place"]])]
+                         ["-i" "--in-place"]])
+        [cmds refused]
+        (when-not err
+          (try (when-not (or (seq (:expression opts)) (seq pos)) (sed-refuse "missing script"))
+               [(parse-sed-script (if (seq (:expression opts)) (str/join "\n" (:expression opts)) (first pos))
+                                  (:regexp-extended opts))]
+               (catch #?(:clj Exception :cljs :default) e [nil (ex-message e)])))]
     (cond
       err (usage-err "sed" err)
+      refused (usage-err "sed" refused)
       :else
-      (let [e-scripts (:expression opts)
-            [script-s files]
-            (if (seq e-scripts)
-              [(str/join ";" e-scripts) pos]
-              (if (seq pos)
-                [(first pos) (rest pos)]
-                ["" []]))
-            cmds (parse-sed-script script-s)
+      (let [files (if (seq (:expression opts)) pos (rest pos))
             stdin (read-stdin env)
             stderr (volatile! "")
             any-err? (volatile! false)
@@ -2744,22 +2936,22 @@
                     (let [orig (nth lines i)
                           line (volatile! orig)
                           deleted? (volatile! false)
-                          force-print? (volatile! false)]
-                      (doseq [[cmd-idx cmd] (map-indexed vector cmds)
-                              :when (not @deleted?)]
-                        (when (sed-addr-match? (:addr cmd) @line (inc i)
-                                               total cmd-idx range-state)
-                          (case (:op cmd)
-                            :s (vreset! line (sed-do-substitute @line cmd))
+                          quit? (volatile! false)
+                          print! #(do (cc/sappend! out @line) (cc/sappend! out "\n"))]
+                      (doseq [[cmd-idx {:keys [addr not? op flags] :as cmd}] (map-indexed vector cmds)
+                              :when (not (or @deleted? @quit?))]
+                        (when (not= (boolean not?)
+                                    (boolean (sed-addr-match? addr @line (inc i) total cmd-idx range-state)))
+                          (case op
+                            :s (when-let [changed (sed-do-substitute @line cmd)]
+                                 (vreset! line changed)
+                                 (when (str/includes? flags "p") (print!)))
                             :d (vreset! deleted? true)
-                            :p (vreset! force-print? true)
-                            nil)))
-                      (when (or @force-print?
-                                (and (not (:quiet opts)) (not @deleted?)))
-                        (.append out ^String @line)
-                        (.append out "\n")))
-                    (recur (inc i))))
-                (.toString out)))]
+                            :p (print!)
+                            :q (vreset! quit? true))))
+                      (when-not (or (:quiet opts) @deleted?) (print!))
+                      (when-not @quit? (recur (inc i))))))
+                (cc/sbstr out)))]
         (if (seq files)
           (let [results
                 (mapv
