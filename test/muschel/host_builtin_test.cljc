@@ -160,6 +160,46 @@
     (is (= 0 (:exit r)))
     (is (= "foo.bar\n" (:stdout r)))))
 
+(def ^:private grep-files
+  {"/work/x.txt" "word_boundary x\n1 passed\nz {a} (b) a+b a|b\nfoo.bar\nfoobar foobar\n\nend word\n"
+   "/work/d/b.py" "def total(x):\n    return x\nword = 1\n# TODO: [x] *star\n"
+   "/work/d/c.md" "word\nTotal\n"
+   "/work/d/node_modules/m.py" "word\n"})
+
+(deftest grep-answers-like-gnu
+  ;; The expected output is what GNU grep 3.x prints for the same files.
+  (doseq [[command expected exit]
+          [["grep -n 'word\\|passed' x.txt" "1:word_boundary x\n2:1 passed\n7:end word\n"]
+           ["grep -nE 'word|passed' x.txt" "1:word_boundary x\n2:1 passed\n7:end word\n"]
+           ["grep 'a+b' x.txt" "z {a} (b) a+b a|b\n"]
+           ["grep 'a|b' x.txt" "z {a} (b) a+b a|b\n"]
+           ["grep '(b)' x.txt" "z {a} (b) a+b a|b\n"]
+           ["grep 'fo\\{2\\}\\.' x.txt" "foo.bar\n"]
+           ["grep 'o\\+b' x.txt" "foobar foobar\n"]
+           ["grep '\\<word\\>' x.txt" "end word\n"]
+           ["grep '*star' d/b.py" "# TODO: [x] *star\n"]
+           ["grep '[]x]\\]' d/b.py" "# TODO: [x] *star\n"]
+           ["grep '[[:digit:]]' x.txt" "1 passed\n"]
+           ["grep -E '^[[:alpha:]_]+ x$' x.txt" "word_boundary x\n"]
+           ["grep -P '\\d+ pass' x.txt" "1 passed\n"]
+           ["grep -n -A1 passed x.txt" "2:1 passed\n3-z {a} (b) a+b a|b\n"]
+           ["grep -n -B1 passed x.txt" "1-word_boundary x\n2:1 passed\n"]
+           ["grep -A1 -E 'word_|foo\\.' x.txt" "word_boundary x\n1 passed\n--\nfoo.bar\nfoobar foobar\n"]
+           ["grep -on 'foob[a-z]*' x.txt" "5:foobar\n5:foobar\n"]
+           ["grep -m1 o x.txt" "word_boundary x\n"]
+           ["grep -x 'foo.bar' x.txt" "foo.bar\n"]
+           ["grep -c '' x.txt" "7\n"]
+           ["grep word x.txt -n" "1:word_boundary x\n7:end word\n"]
+           ["grep --color=auto -h word d/c.md x.txt" "word\nword_boundary x\nend word\n"]
+           ["grep -rn --include=*.py --exclude-dir=node_modules word d" "d/b.py:3:word = 1\n"]
+           ["grep -rl --exclude='*.py' word d" "d/c.md\n"]
+           ["grep -s word missing.txt" "" 2]
+           ["grep '[' x.txt" "" 2]]]
+    (testing command
+      (let [r (run (mk-host {:fs (vfs/make grep-files {:cwd "/work"})}) command)]
+        (is (= expected (:stdout r)))
+        (is (= (or exit 0) (:exit r)))))))
+
 (deftest grep-pipe-stdin
   ;; grep reading from stdin via pipe
   (let [r (run (mk-host) "cat a.txt | grep beta")]

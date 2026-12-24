@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - muschel runs on Jolt 0.8.35 (Clojure on Chez Scheme). `test-jolt/` holds a
   consumer profile with Jolt's time and crypto providers and a runner for the
   test namespaces that pass there; CI runs it.
+- `grep` takes `-A`, `-B`, `-C`, `-G`, `-P`, `-R`, `-I`, `-a`, `-m`, `-o`, `-s`,
+  `-x`, `--include`, `--exclude`, `--exclude-dir` and `--color`, and options
+  after the file names.
+- `sed` takes `-E`/`-r`, `!`, `q`, the `p` and number flags of `s`, `&` and
+  `\1` in replacements, and says so when it does not know a command.
+- `sed` takes `y/SRC/DST/`, with addresses, `\\`, `\n` and the escaped
+  delimiter as in GNU sed.
 
 ### Changed
 
@@ -26,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `grep` and `sed` read patterns as POSIX basic regular expressions unless
+  `-E` is given. They were taken as Java or JavaScript ones, so
+  `grep 'a\|b'` looked for a literal `|` and found nothing without a word.
+- `sed`, `grep`, `cat`, `head`, `tail`, `sort`, `uniq` and `cut` keep blank lines
+  at the end and carriage returns, and `sed` a missing last newline. `sed -i`
+  removed all of them from the file.
 - `${var/pattern/replacement}` inserts the replacement literally on every
   host. The ClojureScript branch treated `$&` and `$1` as patterns.
 - A cycle of variables in arithmetic (`a=b b=a; $((a))`) ends at the depth

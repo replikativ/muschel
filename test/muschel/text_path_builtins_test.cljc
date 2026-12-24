@@ -192,6 +192,88 @@
       (is (str/includes? (:stdout r) "AAA"))
       (is (not (str/includes? (:stdout r) "alpha"))))))
 
+(deftest sed-answers-like-gnu
+  (doseq [[command expected]
+          [["echo 'foobar a+b' | sed 's/\\(foo\\)\\(bar\\)/\\2\\1/'" "barfoo a+b\n"]
+           ["echo 'foobar a+b' | sed -E 's/(foo)(bar)/\\2-\\1/'" "bar-foo a+b\n"]
+           ["echo 'foobar a+b' | sed 's/a+b/[&]/'" "foobar [a+b]\n"]
+           ["echo 'foofoo' | sed 's/foo/x/2'" "foox\n"]
+           ["echo 'a/b;c' | sed 's/a\\/b;/x;/'" "x;c\n"]
+           ["echo 'a/b' | sed 's|a/b|c|'" "c\n"]
+           ["sed -n 's/beta/B/p' a.txt" "B\n"]
+           ["sed 2q a.txt" "alpha\nbeta\n"]
+           ["sed '2!d' a.txt" "beta\n"]
+           ["sed -n -e 1p -e 3p a.txt" "alpha\ngamma\n"]]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (= 0 (:exit r)))
+        (is (= expected (:stdout r)))))))
+
+(deftest lines-stay-what-they-were
+  (let [fs (vfs/make {"/work/blank" "a\n\n\n" "/work/crlf" "a\r\nb\r\n" "/work/open" "a\nb"} {:cwd "/work"})
+        host (mk-host {:fs fs})]
+    (doseq [[command expected]
+            [["sed s/a/b/ blank" "b\n\n\n"]
+             ["sed -n '$p' blank" "\n"]
+             ["sed s/b/c/ crlf" "a\r\nc\r\n"]
+             ["sed s/b/c/ open" "a\nc"]
+             ["sed '$d' open" "a\n"]
+             ["grep -c '' blank" "3\n"]
+             ["grep -n '^$' blank" "2:\n3:\n"]
+             ["tail -n 2 blank" "\n\n"]
+             ["head -n 5 blank" "a\n\n\n"]
+             ["sort blank" "\n\na\n"]
+             ["uniq blank" "a\n\n"]
+             ["cut -c1 blank" "a\n\n\n"]]]
+      (testing command
+        (is (= expected (:stdout (run host command))))))
+    (doseq [file ["blank" "crlf" "open"]
+            :let [before (fs/read-file fs file)]]
+      (run host (str "sed -i s/nothing/x/ " file))
+      (is (= before (fs/read-file fs file)) "sed -i changes only what it was asked to"))))
+
+(deftest sed-transliterates-like-gnu
+  (doseq [[command expected]
+          [["echo abcabc | sed 'y/abc/xyz/'" "xyzxyz\n"]
+           ["echo ab | sed 'y/ab/ba/'" "ba\n"]
+           ["sed '2y/abet/ABET/' a.txt" "alpha\nBETA\ngamma\n"]
+           ["sed '/beta/!y/a/A/' a.txt" "AlphA\nbeta\ngAmmA\n"]
+           ["sed '2,$y/a/A/' a.txt" "alpha\nbetA\ngAmmA\n"]
+           ["echo 'a/b' | sed 'y/\\//|/'" "a|b\n"]
+           ["echo 'a|b' | sed 'y|\\||/|'" "a/b\n"]
+           ["echo 'a\\b' | sed 'y/\\\\/x/'" "axb\n"]
+           ["echo 'a,b' | sed 's/,/\\n/;y/\\n/;/'" "a;b\n"]
+           ["echo 'a,b' | sed 'y/,/\\n/'" "a\nb\n"]
+           ["echo aa | sed 'y/aa/xy/'" "xx\n"]
+           ["echo 'a[.' | sed 'y/[./(!/'" "a(!\n"]
+           ["echo abc | sed 'y/abc/ä😀z/'" "ä😀z\n"]
+           ["echo abc | sed -e 'y/a/x/' -e 'y/x/z/;p'" "zbc\nzbc\n"]]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (= 0 (:exit r)))
+        (is (= expected (:stdout r)))))))
+
+(deftest sed-y-refuses-like-gnu
+  (doseq [[command message]
+          [["sed 'y/abc/xy/' a.txt" "strings for `y' command are different lengths"]
+           ["sed 'y/ab/xyz/' a.txt" "strings for `y' command are different lengths"]
+           ["sed 'y/abc/xyz' a.txt" "unterminated `y' command"]
+           ["sed 'y' a.txt" "unterminated `y' command"]
+           ["sed 'y/a/b/g' a.txt" "extra characters after command"]]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (pos? (:exit r)))
+        (is (= "" (:stdout r)))
+        (is (str/includes? (:stderr r) message))))))
+
+(deftest sed-says-what-it-does-not-do
+  (doseq [command ["sed 'h' a.txt" "sed 's/a' a.txt" "sed 's/[/x/' a.txt"]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (pos? (:exit r)))
+        (is (= "" (:stdout r)))
+        (is (str/starts-with? (:stderr r) "sed: "))))))
+
 ;; ============================================================================
 ;; awk
 ;;
