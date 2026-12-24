@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   after the file names.
 - `sed` takes `-E`/`-r`, `!`, `q`, the `p` and number flags of `s`, `&` and
   `\1` in replacements, and says so when it does not know a command.
+- `sed` takes `y/SRC/DST/`, with addresses, `\\`, `\n` and the escaped
+  delimiter as in GNU sed.
 
 ### Changed
 

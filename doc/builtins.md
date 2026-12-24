@@ -42,7 +42,7 @@ Two registries live in `muschel.builtins.posix`:
 | ✏ write | `chmod` | (octal mode only) | `0644`, `755`. Symbolic modes not implemented. |
 | ✏ write | `ln` | -s -f | Symbolic links only — hard links not meaningful in the sandbox. |
 | ✏ write | `tee` | -a | stdin → stdout AND each file. |
-| 📝 text | `sed` | `s/PAT/REPL/[gipN]`, `/PAT/d`, `/PAT/p`, `Nd Np $d $p`, `Nq`, `!` -n -e -E -i | -i rewrites the file in place via the FS. |
+| 📝 text | `sed` | `s/PAT/REPL/[gipN]`, `y/SRC/DST/`, `/PAT/d`, `/PAT/p`, `Nd Np $d $p`, `Nq`, `!` -n -e -E -i | -i rewrites the file in place via the FS. |
 | 📝 text | `awk` | `'{print}'`, `'{print $N, $M}'`, `'/PAT/'`, `'NR==N'`, -F SEP | Field access $0/$N, NR, NF. |
 | 📝 text | `printf` | `%s %d %i %x %o %c %%` | Format string reused when args > specifiers. |
 | 📝 text | `env` | (no args) | KEY=VAL lines. |
@@ -76,8 +76,8 @@ These are missing on purpose:
 
 We aim for the agent-realistic 80% of each tool:
 
-- `sed` doesn't support `y` (transliteration via tr instead), `r/w/N` for
-  multi-line, hold-space `h/H/g/G`, `b` / `t` branching.
+- `sed` does not support `r/w`, `N` for multi-line, hold-space `h/H/g/G`,
+  `b` / `t` branching.
 - `awk` runs a tiny subset of the language — `{print}`, field access,
   `/PAT/`, `NR==N`. No user-defined functions, no `for`/`while` inside
   actions, no `BEGIN`/`END`, no string-split / array operations.

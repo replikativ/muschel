@@ -2769,10 +2769,38 @@
 
 (defn- sed-refuse [message] (throw (ex-info message {})))
 
+(def ^:private sed-char
+  "One character, a surrogate pair counting as one."
+  #"[\ud800-\udbff][\udc00-\udfff]|[\s\S]")
+
+(defn- sed-y-string
+  "The characters of one string of `y`, up to the next `sep`, and the rest
+   after it. Nil if it is not terminated."
+  [s sep]
+  (loop [[c & more] (re-seq sed-char s) out []]
+    (cond
+      (= sep c) [out (apply str more)]
+      (or (nil? c) (= "\n" c)) nil
+      (not= "\\" c) (recur more (conj out c))
+      :else
+      (let [[e & more] more]
+        (cond
+          (nil? e) nil
+          (= sep e) (recur more (conj out e))
+          (contains? #{"c" "d" "o" "x"} e) (sed-refuse (str "unsupported escape in `y' command: \\" e))
+          :else (recur more (conj out (case e
+                                        "a" "\u0007"
+                                        "f" "\f"
+                                        "n" "\n"
+                                        "r" "\r"
+                                        "t" "\t"
+                                        "v" "\u000b"
+                                        e))))))))
+
 (defn- parse-sed-script
   "Translate a sed script string into a vector of `{:addr ... :op ...}`
-   commands. Supported ops: s (substitute), d (delete), p (print), q (quit),
-   = is not. Addresses can be:
+   commands. Supported ops: s (substitute), y (transliterate), d (delete),
+   p (print), q (quit); = is not. Addresses can be:
      N           line N
      $           last line
      /REGEX/     pattern match
@@ -2807,6 +2835,16 @@
                         flags (re-find #"^[gipI0-9]*" rest-s')]
                     [{:op :s :pat (platform-pattern pat extended?) :repl repl :flags (str/replace flags "I" "i")}
                      (subs rest-s' (count flags))])
+                  \y
+                  (let [sep (when (< 1 (count rest-s)) (subs rest-s 1 2))
+                        [source rest-s'] (when sep (sed-y-string (subs rest-s 2) sep))
+                        [dest rest-s'] (when rest-s' (sed-y-string rest-s' sep))
+                        _ (when-not rest-s' (sed-refuse "unterminated `y' command"))
+                        _ (when-not (= (count source) (count dest))
+                            (sed-refuse "strings for `y' command are different lengths"))]
+                    ;; reversed: the first of a repeated character wins, as in GNU sed
+                    ;; in a UTF-8 locale (in the C locale the last one does)
+                    [{:op :y :table (zipmap (rseq source) (rseq dest))} rest-s'])
                   (\d \p \q) [{:op (keyword (str op))} (subs rest-s 1)]
                   nil (sed-refuse "missing command")
                   (sed-refuse (str "unsupported command: `" op "'")))
@@ -2905,6 +2943,7 @@
 (defn sed
   "POSIX sed, subset:
      s/PAT/REPL/[gi]            substitute
+     y/SRC/DST/                 transliterate characters
      /PAT/d   N d   $ d         delete line
      /PAT/p   N p   $ p         print line (with -n: only matches)
      N q                        stop after line N
@@ -2950,7 +2989,7 @@
                           quit? (volatile! false)
                           print! #(do (cc/sappend! out @line) (cc/sappend! out "\n")
                                       (when (= (inc i) total) (vreset! printed-last? true)))]
-                      (doseq [[cmd-idx {:keys [addr not? op flags] :as cmd}] (map-indexed vector cmds)
+                      (doseq [[cmd-idx {:keys [addr not? op flags table] :as cmd}] (map-indexed vector cmds)
                               :when (not (or @deleted? @quit?))]
                         (when (not= (boolean not?)
                                     (boolean (sed-addr-match? addr @line (inc i) total cmd-idx range-state)))
@@ -2958,6 +2997,7 @@
                             :s (when-let [changed (sed-do-substitute @line cmd)]
                                  (vreset! line changed)
                                  (when (str/includes? flags "p") (print!)))
+                            :y (vreset! line (str/join (map #(get table % %) (re-seq sed-char @line))))
                             :d (vreset! deleted? true)
                             :p (print!)
                             :q (vreset! quit? true))))

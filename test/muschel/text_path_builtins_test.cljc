@@ -232,8 +232,42 @@
       (run host (str "sed -i s/nothing/x/ " file))
       (is (= before (fs/read-file fs file)) "sed -i changes only what it was asked to"))))
 
+(deftest sed-transliterates-like-gnu
+  (doseq [[command expected]
+          [["echo abcabc | sed 'y/abc/xyz/'" "xyzxyz\n"]
+           ["echo ab | sed 'y/ab/ba/'" "ba\n"]
+           ["sed '2y/abet/ABET/' a.txt" "alpha\nBETA\ngamma\n"]
+           ["sed '/beta/!y/a/A/' a.txt" "AlphA\nbeta\ngAmmA\n"]
+           ["sed '2,$y/a/A/' a.txt" "alpha\nbetA\ngAmmA\n"]
+           ["echo 'a/b' | sed 'y/\\//|/'" "a|b\n"]
+           ["echo 'a|b' | sed 'y|\\||/|'" "a/b\n"]
+           ["echo 'a\\b' | sed 'y/\\\\/x/'" "axb\n"]
+           ["echo 'a,b' | sed 's/,/\\n/;y/\\n/;/'" "a;b\n"]
+           ["echo 'a,b' | sed 'y/,/\\n/'" "a\nb\n"]
+           ["echo aa | sed 'y/aa/xy/'" "xx\n"]
+           ["echo 'a[.' | sed 'y/[./(!/'" "a(!\n"]
+           ["echo abc | sed 'y/abc/ä😀z/'" "ä😀z\n"]
+           ["echo abc | sed -e 'y/a/x/' -e 'y/x/z/;p'" "zbc\nzbc\n"]]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (= 0 (:exit r)))
+        (is (= expected (:stdout r)))))))
+
+(deftest sed-y-refuses-like-gnu
+  (doseq [[command message]
+          [["sed 'y/abc/xy/' a.txt" "strings for `y' command are different lengths"]
+           ["sed 'y/ab/xyz/' a.txt" "strings for `y' command are different lengths"]
+           ["sed 'y/abc/xyz' a.txt" "unterminated `y' command"]
+           ["sed 'y' a.txt" "unterminated `y' command"]
+           ["sed 'y/a/b/g' a.txt" "extra characters after command"]]]
+    (testing command
+      (let [r (run (mk-host) command)]
+        (is (pos? (:exit r)))
+        (is (= "" (:stdout r)))
+        (is (str/includes? (:stderr r) message))))))
+
 (deftest sed-says-what-it-does-not-do
-  (doseq [command ["sed 'y/a/b/' a.txt" "sed 's/a' a.txt" "sed 's/[/x/' a.txt"]]
+  (doseq [command ["sed 'h' a.txt" "sed 's/a' a.txt" "sed 's/[/x/' a.txt"]]
     (testing command
       (let [r (run (mk-host) command)]
         (is (pos? (:exit r)))
