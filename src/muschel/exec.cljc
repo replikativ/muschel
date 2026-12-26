@@ -1745,15 +1745,16 @@
   [env name args extra-env opts]
   (or (runtime-permit-check env name args opts)
       (let [h (:host opts)
-            spawn-opts {:cmd  name
-                        :args (vec args)
-                        :dir  (:cwd env)
-                        :extra-env (merge (env/to-process-env env) extra-env)
-                        :in   (:in opts)
-                        :out  (:out opts)
-                        :err  (:err opts)
-                        :interrupt-fn (:interrupt-fn env)
-                        :trace (:trace env)}
+            spawn-opts (cond-> {:cmd  name
+                                :args (vec args)
+                                :dir  (:cwd env)
+                                :extra-env (merge (env/to-process-env env) extra-env)
+                                :in   (:in opts)
+                                :out  (:out opts)
+                                :err  (:err opts)
+                                :interrupt-fn (:interrupt-fn env)
+                                :trace (:trace env)}
+                         (:background? opts) (assoc :background? true))
             result (try (host/spawn h spawn-opts)
                         (catch #?(:clj Throwable :cljs :default) e
                           ;; Budget-exceeded interrupts must propagate
@@ -1873,7 +1874,8 @@
             env')
 
           :else
-          (run-external env1 name args extra-env opts))))))
+          (run-external env1 name args extra-env
+                        (cond-> opts (:background? call) (assoc :background? true))))))))
 
 (defn run-argv
   "Dispatch a resolved argv (already expanded into a vector of strings)
@@ -2373,6 +2375,20 @@
       (finally
         (close!)))))
 
+(defn- mark-background
+  "`stmt` with `:background? true` on the program that runs last in it, where that
+   follows from its form: `cd app && server &`. A host may leave such a program running.
+   What runs before it still has to end first."
+  [stmt]
+  (let [last-of #(cond-> % (seq %) (-> vec (update (dec (count %)) mark-background)))]
+    (update stmt :cmd
+            (fn [{:keys [type op] :as cmd}]
+              (case type
+                :call (assoc cmd :background? true)
+                :binary (cond-> cmd (#{:and :or} op) (update :right mark-background))
+                (:brace-group :subshell) (update cmd :body last-of)
+                cmd)))))
+
 (defn exec-stmt
   "Execute a :stmt AST. Returns updated env.
    For bg (`stmt & `), spawns the stmt's body in a future tracked in
@@ -2384,6 +2400,7 @@
                 (err/error! "`&` requires a session in :opts"
                             {:type ::no-session}))
           id (session/next-job-id s)
+          stmt (mark-background stmt)
           ;; Bg job: on JVM, use a real Clojure future (so the
           ;; session helpers can use `realized?`/`deref`). On cljs,
           ;; use a delay-like wrapper since browsers are single-

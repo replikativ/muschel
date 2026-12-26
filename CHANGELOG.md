@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `\1` in replacements, and says so when it does not know a command.
 - `sed` takes `y/SRC/DST/`, with addresses, `\\`, `\n` and the escaped
   delimiter as in GNU sed.
+- `host/spawn` gets `:background? true` for the program that a statement with `&`
+  ends with, so that a host can leave it running on its own.
 
 ### Changed
 
