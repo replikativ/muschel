@@ -12,6 +12,7 @@
             [clojure.test :refer [deftest is testing]]
             [muschel.core :as m]
             [muschel.env :as env]
+            [muschel.host :as host]
             [muschel.session :as session]
             [muschel.test-helpers :as th]))
 
@@ -414,3 +415,32 @@
     ;; head -3 emits the first three .clj files
     (is (= ["a.clj" "b.clj" "c.clj"]
            (str/split-lines (:stdout r))))))
+
+;; ============================================================================
+;; Programs in the background
+;; ============================================================================
+
+(deftest a-host-is-told-what-runs-in-the-background
+  (let [spawned (atom [])
+        inner (th/fallback-host)
+        host (reify host/Host
+               (-write-string! [_ s x] (host/-write-string! inner s x))
+               (-read-all-string [_ s] (host/-read-all-string inner s))
+               (-close! [_ io] (host/-close! inner io))
+               (-string-sink [_] (host/-string-sink inner))
+               (-sink->string [_ s] (host/-sink->string inner s))
+               (-string-source [_ s] (host/-string-source inner s))
+               (-make-pipe [_] (host/-make-pipe inner))
+               (-async [_ f] (host/-async inner f))
+               (-await [_ h] (host/-await inner h))
+               (-spawn [_ {:keys [cmd background?]}]
+                 (swap! spawned conj [cmd background?])
+                 {:handle nil :wait (constantly 0)}))
+        spawns (fn [src] (reset! spawned []) (run (str src "\nwait") :host host) @spawned)]
+    (is (= [["serve" true]] (spawns "serve &")))
+    (is (= [["serve" nil]] (spawns "serve")))
+    (is (= [["build" nil] ["serve" true]] (spawns "build && serve &")))
+    (is (= [["build" nil] ["serve" true]] (spawns "(build; serve) &")))
+    (is (= [["build" nil] ["serve" true]] (spawns "{ build; serve; } &")))
+    (is (= [["serve" true] ["check" nil]] (spawns "serve &\nwait\ncheck")) "only this one")
+    (is (= [["serve" nil]] (spawns "f() { serve; }; f &")) "not what a function runs")))

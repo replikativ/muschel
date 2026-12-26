@@ -45,7 +45,8 @@
         :extra-env {\"FOO\" \"bar\"}
         :in       <source or string>
         :out      <sink>
-        :err      <sink>}
+        :err      <sink>
+        :background? true}      ; last program of a `&` statement, else absent
 
    and returns a map:
 
